@@ -76,7 +76,7 @@ export function normalizeChainName(chainName: string): string {
 }
 
 // Map wormhole chain IDs to chain names
-const wormholeChainMap: { [key: string]: string } = {
+export const wormholeChainMap: { [key: string]: string } = {
   "1": "solana",
   "2": "ethereum",
   "30": "base",

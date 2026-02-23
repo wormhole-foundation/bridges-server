@@ -1,13 +1,21 @@
 import dayjs from "dayjs";
-import { queryAllium } from "../../helpers/allium";
+import { wormholeChainMap } from "../mayan";
 type WormholeBridgeEvent = {
   block_timestamp: string;
-  transaction_hash: string;
-  token_transfer_from_address: string;
-  token_transfer_to_address: string;
-  token_address: string;
-  token_usd_amount: string;
-  token_amount: string;
+  source_tx_hash: string | null;
+  destination_tx_hash: string | null;
+  source_token_address: string;
+  destination_token_address: string;
+  source_token_usd_amount: string;
+  destination_token_usd_amount: string;
+  source_token_amount: string;
+  destination_token_amount: string;
+  source_token_amount_decimal: string;
+  destination_token_amount_decimal: string;
+  source_tx_from_address: string | null;
+  source_tx_to_address: string | null;
+  destination_tx_from_address: string | null;
+  destination_tx_to_address: string | null;
   source_chain: string;
   destination_chain: string;
 };
@@ -97,43 +105,83 @@ export const fetchWormholeEvents = async (
   toTimestamp: number
 ): Promise<WormholeBridgeEvent[]> => {
   let allResults: WormholeBridgeEvent[] = [];
-  let currentTimestamp = fromTimestamp;
-  const BATCH_SIZE = 10000;
+  let offset = 0;
+  const BATCH_SIZE = 1000;
+  const API_BASE_URL = "http://localhost:3000";
 
-  while (currentTimestamp < toTimestamp) {
-    const result = await queryAllium(`
-      select
-        BLOCK_TIMESTAMP,
-        TOKEN_TRANSFER_FROM_ADDRESS,
-        TOKEN_TRANSFER_TO_ADDRESS,
-        TOKEN_ADDRESS,
-        TOKEN_USD_AMOUNT,
-        TOKEN_AMOUNT,
-        SOURCE_CHAIN,
-        DESTINATION_CHAIN, 
-        UNIQUE_ID AS transaction_hash
-      from org_db__defillama.default.wormhole_token_transfers
-      where
-        block_timestamp BETWEEN TO_TIMESTAMP_NTZ(${currentTimestamp}) AND TO_TIMESTAMP_NTZ(${toTimestamp}) 
-        and status != 'REFUNDED'
-        order by block_timestamp
-        limit ${BATCH_SIZE};
-    `);
+  const fromIso = dayjs.unix(fromTimestamp).toISOString();
+  const toIso = dayjs.unix(toTimestamp).toISOString();
 
-    if (result.length === 0) break;
+  while (true) {
+    const url = new URL("/transactions", API_BASE_URL);
+    url.searchParams.set("from", fromIso);
+    url.searchParams.set("to", toIso);
+    url.searchParams.set("limit", String(BATCH_SIZE));
+    url.searchParams.set("offset", String(offset));
 
-    const normalizedBatch = result.map((row: any) => ({
-      ...row,
-      token_usd_amount: String(parseFloat(row.token_usd_amount || "0") || 0),
-      block_timestamp: dayjs(row.block_timestamp).unix(),
-    }));
+    const response = await fetch(url.toString());
+
+    if (!response.ok) {
+      throw new Error(`API request failed with status: ${response.status}`);
+    }
+
+    const result = await response.json();
+    const data = result?.data ?? [];
+    const pagination = result?.pagination;
+
+    if (data.length === 0) {
+      break;
+    }
+
+    const normalizedBatch = data.map((row: any) => {
+      const timestamp = row.timestamp ? dayjs(row.timestamp).unix() : dayjs().unix();
+      const sourceChainId = row.sourceChainId !== undefined ? String(row.sourceChainId) : "unknown";
+      const destinationChainId = row.destinationChainId !== undefined ? String(row.destinationChainId) : "unknown";
+      const sourceChain = wormholeChainMap[sourceChainId] || sourceChainId;
+      const destinationChain = wormholeChainMap[destinationChainId] || destinationChainId;
+      const sourceUsdAmount = row.sourceTokenAmountUsd ?? 0;
+      const destinationUsdAmount = row.destinationTokenAmountUsd ?? 0;
+      const sourceTokenAmount = row.sourceTokenAmount ?? 0;
+      const destinationTokenAmount = row.destinationTokenAmount ?? 0;
+      const sourceTokenAmountDecimal = row.sourceTokenAmountDecimal ?? 0;
+      const destinationTokenAmountDecimal = row.destinationTokenAmountDecimal ?? 0;
+      const sourceTokenAddress = row.sourceToken || "";
+      const destinationTokenAddress = row.destinationToken || "";
+      const sourceTxHash = row.sourceTxHash ?? null;
+      const destinationTxHash = row.destinationTxHash ?? null;
+
+      return {
+        block_timestamp: String(timestamp),
+        source_tx_hash: sourceTxHash,
+        destination_tx_hash: destinationTxHash,
+        source_token_address: sourceTokenAddress,
+        destination_token_address: destinationTokenAddress,
+        source_token_usd_amount: String(sourceUsdAmount || 0),
+        destination_token_usd_amount: String(destinationUsdAmount || 0),
+        source_token_amount: String(sourceTokenAmount || 0),
+        destination_token_amount: String(destinationTokenAmount || 0),
+        source_token_amount_decimal: String(sourceTokenAmountDecimal || 0),
+        destination_token_amount_decimal: String(destinationTokenAmountDecimal || 0),
+        source_tx_from_address: row.sourceTxFrom ?? null,
+        source_tx_to_address: row.sourceTxTo ?? null,
+        destination_tx_from_address: row.destinationTxFrom ?? null,
+        destination_tx_to_address: row.destinationTxTo ?? null,
+        source_chain: sourceChain,
+        destination_chain: destinationChain,
+      };
+    });
 
     allResults = [...allResults, ...normalizedBatch];
     console.log(`Fetched ${allResults.length} Wormhole events.`);
 
-    currentTimestamp = normalizedBatch[normalizedBatch.length - 1].block_timestamp + 1;
+    const returned = pagination?.returned ?? normalizedBatch.length;
+    const hasMore = pagination?.hasMore ?? returned === BATCH_SIZE;
 
-    if (result.length < BATCH_SIZE) break;
+    offset += returned;
+
+    if (!hasMore || returned === 0) {
+      break;
+    }
   }
 
   return allResults;
